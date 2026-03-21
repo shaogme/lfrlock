@@ -13,7 +13,7 @@ A high-performance Lock-Free Read Lock implementation where reads never block an
 ## Features
 
 - **Lock-Free Reads**: Read operations are wait-free and never block, ensuring low latency.
-- **Serialized Writes**: Write operations are serialized using a `Mutex` to prevent data races.
+- **Optional Mutex Backends**: Supports `std::sync::Mutex` (default), `parking_lot::Mutex`, and `spin::Mutex` (for `no_std`) via features.
 - **Unified Interface**: Supports both read and write operations through a single `LfrLock<T>` type, similar to `std::sync::Mutex`.
 - **Easy Usage**: Provides a `WriteGuard` for familiar, mutable access that automatically commits changes on drop.
 - **Safe Concurrency**: Built on top of `smr-swap` for safe memory reclamation and concurrent access.
@@ -28,10 +28,15 @@ A high-performance Lock-Free Read Lock implementation where reads never block an
 
 ```toml
 [dependencies]
-lfrlock = { version = "0.2", default-features = false, features = ["spin"] }
+lfrlock = { version = "0.3", default-features = false, features = ["spin"] }
 ```
 
-Note: `LfrLock` relies on a Mutex for serializing writes. In `std` environments, it uses `std::sync::Mutex`. In `no_std` environments with the `spin` feature enabled, it uses `spin::Mutex`.
+Note: `LfrLock` relies on a Mutex for serializing writes.
+- **`std`** (default): Uses `std::sync::Mutex`.
+- **`parking_lot`**: Uses `parking_lot::Mutex` for potentially better performance in highly contended scenarios.
+- **`spin`**: Uses `spin::Mutex`, primarily for `no_std` environments.
+
+If multiple features are enabled, the priority is: `parking_lot` > `std` > `spin`.
 
 ## Quick Start
 
@@ -41,7 +46,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-lfrlock = "0.2"
+lfrlock = "0.3"
 ```
 
 ### Basic Usage
@@ -125,9 +130,10 @@ The main type combining reader and writer capabilities.
 
 #### Creation
 
-- **`new(initial: T)`**: Creates a new lock with an initial value.
-- **`From<T>`**: Supports `LfrLock::from(value)` or `value.into()`.
-- **`Default`**: When `T: Default`, supports `LfrLock::default()`.
+- **`new(initial: T)`**: Creates a new lock with the default **Write-Preferred** strategy.
+- **`new_read_preferred(initial: T)`**: Creates a new lock with the **Read-Preferred** strategy for ultimate read performance.
+- **`From<T>`**: Supports `LfrLock::from(value)` or `value.into()` (Write-Preferred).
+- **`Default`**: When `T: Default`, supports `LfrLock::default()` (Write-Preferred).
 
 #### Read Operations
 
@@ -167,7 +173,7 @@ Provides mutable access to the data.
 
 ## Performance Characteristics
 
-Since v0.2.5, `LfrLock` defaults to the **Write-Preferred** strategy. The previous **Read-Preferred** strategy is now enabled via the `read-preferred` feature.
+Since v0.2.5, `LfrLock` defaults to the **Write-Preferred** strategy. Starting from v0.3, the **Read-Preferred** strategy is enabled via a constant generic parameter (`RP`), accessible through `LfrLock::new_read_preferred()`.
 
 Benchmark results comparing `LfrLock` (both strategies), `ArcSwap`, and `std::sync::Mutex` on an Intel(R) Core(TM) i9-13900KS CPU @ 3.20GHz.
 

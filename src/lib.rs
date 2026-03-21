@@ -6,7 +6,7 @@ extern crate alloc;
 use core::fmt;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
-use smr_swap::{LocalReader, ReadGuard, SmrReader, SmrSwap};
+use smr_swap::{LocalReader, ReadGuard, ReaderFactory as SmrReader, SmrSwap};
 
 #[cfg(feature = "std")]
 use std::sync::Arc;
@@ -23,26 +23,44 @@ use alloc::sync::Arc;
 ///
 /// 类似于 `std::sync::Mutex`，统一的类型同时支持读写操作。
 /// 核心特性：读取操作无锁且永不阻塞；写入操作涉及复制旧数据、修改、然后原子替换。
-pub struct LfrLock<T: 'static> {
-    swap: Arc<Mutex<SmrSwap<T>>>,
-    local: LocalReader<T>,
+pub struct LfrLock<T: 'static, const RP: bool = false> {
+    swap: Arc<Mutex<SmrSwap<T, RP>>>,
+    local: LocalReader<T, RP>,
 }
 
-impl<T: 'static> LfrLock<T> {
+impl<T: 'static> LfrLock<T, false> {
     /// Create a new LfrLock
     ///
     /// 创建新的 LfrLock
     #[inline]
     pub fn new(initial: T) -> Self {
         let swap = SmrSwap::new(initial);
-        let local = swap.local();
+        let local = swap.local_reader();
 
         LfrLock {
             swap: Arc::new(Mutex::new(swap)),
             local,
         }
     }
+}
 
+impl<T: 'static> LfrLock<T, true> {
+    /// Create a new LfrLock with Read-Preferred optimization.
+    ///
+    /// 使用读优先优化创建新的 LfrLock。
+    #[inline]
+    pub fn new_read_preferred(initial: T) -> Self {
+        let swap = SmrSwap::new_read_preferred(initial);
+        let local = swap.local_reader();
+
+        LfrLock {
+            swap: Arc::new(Mutex::new(swap)),
+            local,
+        }
+    }
+}
+
+impl<T: 'static, const RP: bool> LfrLock<T, RP> {
     /// Store a new value, making it visible to readers.
     ///
     /// The old value is retired and will be garbage collected when safe.
@@ -94,7 +112,7 @@ impl<T: 'static> LfrLock<T> {
     ///
     /// 闭包接收当前值的引用，返回新值。
     #[inline]
-    pub fn update_and_fetch<F>(&self, f: F) -> ReadGuard<'_, T>
+    pub fn update_and_fetch<F>(&self, f: F) -> ReadGuard<'_, T, RP>
     where
         F: FnOnce(&T) -> T,
     {
@@ -112,7 +130,7 @@ impl<T: 'static> LfrLock<T> {
     /// 闭包接收当前值并应返回新值。
     /// 返回旧值（更新前）的守卫。
     #[inline]
-    pub fn fetch_and_update<F>(&self, f: F) -> ReadGuard<'_, T>
+    pub fn fetch_and_update<F>(&self, f: F) -> ReadGuard<'_, T, RP>
     where
         F: FnOnce(&T) -> T,
     {
@@ -142,7 +160,7 @@ impl<T: 'static> LfrLock<T> {
     ///
     /// 对当前值应用闭包函数，如果闭包返回 true 则返回 Some。
     #[inline]
-    pub fn filter<F>(&self, f: F) -> Option<ReadGuard<'_, T>>
+    pub fn filter<F>(&self, f: F) -> Option<ReadGuard<'_, T, RP>>
     where
         F: FnOnce(&T) -> bool,
     {
@@ -158,7 +176,7 @@ impl<T: 'static> LfrLock<T> {
     where
         T: Clone,
     {
-        (&*self.local.load()).clone()
+        (*self.local.load()).clone()
     }
 
     /// Write operation (Guard style) - Requires T to implement Clone
@@ -171,7 +189,7 @@ impl<T: 'static> LfrLock<T> {
     /// 返回 WriteGuard，允许直接修改数据，在 drop 时自动提交。
     /// 获取 Mutex 锁，确保串行化写入。
     #[inline]
-    pub fn write(&self) -> WriteGuard<'_, T>
+    pub fn write(&self) -> WriteGuard<'_, T, RP>
     where
         T: Clone,
     {
@@ -182,7 +200,7 @@ impl<T: 'static> LfrLock<T> {
     ///
     /// 尝试获取写入锁
     #[inline]
-    pub fn try_write(&self) -> Option<WriteGuard<'_, T>>
+    pub fn try_write(&self) -> Option<WriteGuard<'_, T, RP>>
     where
         T: Clone,
     {
@@ -201,7 +219,7 @@ impl<T: 'static> LfrLock<T> {
     ///
     /// 读取数据 - 永不阻塞
     #[inline]
-    pub fn read(&self) -> ReadGuard<'_, T> {
+    pub fn read(&self) -> ReadGuard<'_, T, RP> {
         self.local.load()
     }
 
@@ -213,15 +231,15 @@ impl<T: 'static> LfrLock<T> {
     ///
     /// 返回的工厂是 `Sync` + `Clone` 的，可以在线程之间共享。
     #[inline]
-    pub fn factory(&self) -> LfrLockFactory<T> {
+    pub fn factory(&self) -> LfrLockFactory<T, RP> {
         LfrLockFactory {
             swap: self.swap.clone(),
-            reader: self.local.share(),
+            reader: self.local.reader_factory(),
         }
     }
 }
 
-impl<T: Default + 'static> Default for LfrLock<T> {
+impl<T: Default + 'static> Default for LfrLock<T, false> {
     /// Create a new LfrLock with the default value.
     ///
     /// 使用默认值创建一个新的 LfrLock。
@@ -231,7 +249,7 @@ impl<T: Default + 'static> Default for LfrLock<T> {
     }
 }
 
-impl<T: 'static> From<T> for LfrLock<T> {
+impl<T: 'static> From<T> for LfrLock<T, false> {
     /// Create a new LfrLock from a value.
     ///
     /// 从一个值创建一个新的 LfrLock。
@@ -241,7 +259,7 @@ impl<T: 'static> From<T> for LfrLock<T> {
     }
 }
 
-impl<T: fmt::Debug + 'static> fmt::Debug for LfrLock<T> {
+impl<T: fmt::Debug + 'static, const RP: bool> fmt::Debug for LfrLock<T, RP> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let data = self.read();
@@ -249,7 +267,7 @@ impl<T: fmt::Debug + 'static> fmt::Debug for LfrLock<T> {
     }
 }
 
-impl<T: 'static> Clone for LfrLock<T> {
+impl<T: 'static, const RP: bool> Clone for LfrLock<T, RP> {
     #[inline]
     fn clone(&self) -> Self {
         Self {
@@ -264,14 +282,14 @@ impl<T: 'static> Clone for LfrLock<T> {
 ///
 /// 写入保护器 - 提供直接的可变访问，在 Drop 时自动提交更改
 /// 持有 Mutex 锁，确保独占写入访问
-pub struct WriteGuard<'a, T: 'static> {
-    swap_guard: MutexGuard<'a, SmrSwap<T>>,
+pub struct WriteGuard<'a, T: 'static, const RP: bool = false> {
+    swap_guard: MutexGuard<'a, SmrSwap<T, RP>>,
     data: ManuallyDrop<T>,
 }
 
-impl<'a, T: 'static + Clone> WriteGuard<'a, T> {
+impl<'a, T: 'static + Clone, const RP: bool> WriteGuard<'a, T, RP> {
     #[inline]
-    fn new(lock: &'a LfrLock<T>) -> Self {
+    fn new(lock: &'a LfrLock<T, RP>) -> Self {
         // 获取 Mutex 锁
         let swap_guard = lock.swap.lock();
 
@@ -285,7 +303,7 @@ impl<'a, T: 'static + Clone> WriteGuard<'a, T> {
     }
 }
 
-impl<'a, T: 'static> Deref for WriteGuard<'a, T> {
+impl<'a, T: 'static, const RP: bool> Deref for WriteGuard<'a, T, RP> {
     type Target = T;
 
     #[inline]
@@ -294,14 +312,14 @@ impl<'a, T: 'static> Deref for WriteGuard<'a, T> {
     }
 }
 
-impl<'a, T: 'static> DerefMut for WriteGuard<'a, T> {
+impl<'a, T: 'static, const RP: bool> DerefMut for WriteGuard<'a, T, RP> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.data
     }
 }
 
-impl<'a, T: 'static> Drop for WriteGuard<'a, T> {
+impl<'a, T: 'static, const RP: bool> Drop for WriteGuard<'a, T, RP> {
     #[inline]
     fn drop(&mut self) {
         // Take data from ManuallyDrop
@@ -323,38 +341,40 @@ impl<'a, T: 'static> Drop for WriteGuard<'a, T> {
 ///
 /// 该工厂是 `Sync` + `Clone` 的，可以在线程之间共享。
 /// 它允许为当前线程创建新的 `LfrLock` 实例。
-pub struct LfrLockFactory<T: 'static> {
-    swap: Arc<Mutex<SmrSwap<T>>>,
-    reader: SmrReader<T>,
+pub struct LfrLockFactory<T: 'static, const RP: bool = false> {
+    swap: Arc<Mutex<SmrSwap<T, RP>>>,
+    reader: SmrReader<T, RP>,
 }
 
-impl<T: 'static> LfrLockFactory<T> {
+impl<T: 'static> LfrLockFactory<T, false> {
     /// Create a new factory with the initial value.
     ///
     /// 使用初始值创建一个新工厂。
     #[inline]
     pub fn new(initial: T) -> Self {
         let swap = SmrSwap::new(initial);
-        let reader = swap.reader();
+        let reader = swap.reader_factory();
         Self {
             swap: Arc::new(Mutex::new(swap)),
             reader,
         }
     }
+}
 
+impl<T: 'static, const RP: bool> LfrLockFactory<T, RP> {
     /// Create a new lock instance for the current thread.
     ///
     /// 为当前线程创建一个新的锁实例。
     #[inline]
-    pub fn create(&self) -> LfrLock<T> {
+    pub fn create(&self) -> LfrLock<T, RP> {
         LfrLock {
             swap: self.swap.clone(),
-            local: self.reader.local(),
+            local: self.reader.local_reader(),
         }
     }
 }
 
-impl<T: 'static> Clone for LfrLockFactory<T> {
+impl<T: 'static, const RP: bool> Clone for LfrLockFactory<T, RP> {
     #[inline]
     fn clone(&self) -> Self {
         Self {
@@ -364,7 +384,67 @@ impl<T: 'static> Clone for LfrLockFactory<T> {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(feature = "parking_lot")]
+mod lock_impl {
+    use core::ops::{Deref, DerefMut};
+
+    /// `parking_lot::Mutex` wrapper to match API.
+    pub struct Mutex<T: ?Sized>(parking_lot::Mutex<T>);
+
+    impl<T> Mutex<T> {
+        /// Like `parking_lot::Mutex::new`.
+        #[inline]
+        pub fn new(t: T) -> Mutex<T> {
+            Mutex(parking_lot::Mutex::new(t))
+        }
+    }
+
+    impl<T: ?Sized> Mutex<T> {
+        /// Like `parking_lot::Mutex::lock`.
+        #[inline]
+        pub fn lock(&self) -> MutexGuard<'_, T> {
+            MutexGuard(self.0.lock())
+        }
+
+        /// Like `parking_lot::Mutex::try_lock`.
+        #[inline]
+        pub fn try_lock(&self) -> TryLockResult<MutexGuard<'_, T>> {
+            match self.0.try_lock() {
+                Some(guard) => Ok(MutexGuard(guard)),
+                None => Err(TryLockError(())),
+            }
+        }
+    }
+
+    /// Like `parking_lot::MutexGuard`.
+    #[must_use]
+    pub struct MutexGuard<'a, T: ?Sized + 'a>(parking_lot::MutexGuard<'a, T>);
+
+    impl<'a, T: ?Sized> Deref for MutexGuard<'a, T> {
+        type Target = T;
+
+        #[inline]
+        fn deref(&self) -> &T {
+            &*self.0
+        }
+    }
+
+    impl<'a, T: ?Sized> DerefMut for MutexGuard<'a, T> {
+        #[inline]
+        fn deref_mut(&mut self) -> &mut T {
+            &mut *self.0
+        }
+    }
+
+    /// Result type for [Mutex::try_lock].
+    pub type TryLockResult<T> = Result<T, TryLockError>;
+
+    /// Error returned by [Mutex::try_lock].
+    #[derive(Debug)]
+    pub struct TryLockError(());
+}
+
+#[cfg(all(feature = "std", not(feature = "parking_lot")))]
 mod lock_impl {
     use std::ops::{Deref, DerefMut};
 
@@ -425,7 +505,7 @@ mod lock_impl {
     pub struct TryLockError(());
 }
 
-#[cfg(not(feature = "std"))]
+#[cfg(all(not(feature = "std"), not(feature = "parking_lot")))]
 mod lock_impl {
     use core::ops::{Deref, DerefMut};
 

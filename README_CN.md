@@ -13,7 +13,7 @@
 ## 特性
 
 - **无锁读取**: 读取操作是无等待（wait-free）的且永不阻塞，确保低延迟。
-- **串行化写入**: 写入操作使用 `Mutex` 串行化，防止数据竞争。
+- **多样的 Mutex 后端**: 支持 `std::sync::Mutex` (默认), `parking_lot::Mutex`, 和 `spin::Mutex` (用于 `no_std`)。
 - **统一接口**: 通过单一的 `LfrLock<T>` 类型同时支持读写操作，类似于 `std::sync::Mutex`。
 - **使用简便**: 提供 `WriteGuard` 用于习惯的可变访问，在 drop 时自动提交更改。
 - **安全并发**: 基于 `smr-swap` 构建，确保安全的内存回收和并发访问。
@@ -28,10 +28,15 @@
 
 ```toml
 [dependencies]
-lfrlock = { version = "0.2", default-features = false, features = ["spin"] }
+lfrlock = { version = "0.3", default-features = false, features = ["spin"] }
 ```
 
-注意：`LfrLock` 依赖 Mutex 来串行化写入。在 `std` 环境中，它使用 `std::sync::Mutex`。在启用了 `spin` 特性的 `no_std` 环境中，它使用 `spin::Mutex`。
+注意：`LfrLock` 依赖 Mutex 来串行化写入。
+- **`std`** (默认): 使用 `std::sync::Mutex`。
+- **`parking_lot`**: 使用 `parking_lot::Mutex` 以在高度竞争场景下获得更好的性能。
+- **`spin`**: 使用 `spin::Mutex`, 主要用于 `no_std` 环境。
+
+如果同时启用了多个特性，优先级为：`parking_lot` > `std` > `spin`。
 
 ## 快速开始
 
@@ -41,7 +46,7 @@ lfrlock = { version = "0.2", default-features = false, features = ["spin"] }
 
 ```toml
 [dependencies]
-lfrlock = "0.2"
+lfrlock = "0.3"
 ```
 
 ### 基本用法
@@ -125,9 +130,10 @@ fn main() {
 
 #### 创建
 
-- **`new(initial: T)`**: 创建一个带有初始值的新锁。
-- **`From<T>`**: 支持 `LfrLock::from(value)` 或 `value.into()`。
-- **`Default`**: 当 `T: Default` 时，支持 `LfrLock::default()`。
+- **`new(initial: T)`**: 创建一个带有初始值的新锁（默认**写优先**策略）。
+- **`new_read_preferred(initial: T)`**: 使用**读优先**策略创建新锁，获得极致读取性能。
+- **`From<T>`**: 支持 `LfrLock::from(value)` 或 `value.into()`（写优先）。
+- **`Default`**: 当 `T: Default` 时，支持 `LfrLock::default()`（写优先）。
 
 #### 读取操作
 
@@ -167,7 +173,7 @@ fn main() {
 
 ## 性能特性
 
-自 v0.2.5 起，`LfrLock` 默认使用**写优先 (Write-Preferred)** 策略。原先的**读优先 (Read-Preferred)** 策略现在通过 `read-preferred` feature 开启。
+自 v0.2.5 起，`LfrLock` 默认使用**写优先 (Write-Preferred)** 策略。**读优先 (Read-Preferred)** 策略自 v0.3 起通过常量泛型参数 (`RP`) 开启，可通过 `LfrLock::new_read_preferred()` 使用。
 
 在 Intel(R) Core(TM) i9-13900KS CPU @ 3.20GHz 上对比 `LfrLock` (两种策略)、`ArcSwap` 和 `std::sync::Mutex` 的基准测试结果。
 
