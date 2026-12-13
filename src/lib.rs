@@ -425,14 +425,14 @@ mod lock_impl {
 
         #[inline]
         fn deref(&self) -> &T {
-            &*self.0
+            &self.0
         }
     }
 
     impl<'a, T: ?Sized> DerefMut for MutexGuard<'a, T> {
         #[inline]
         fn deref_mut(&mut self) -> &mut T {
-            &mut *self.0
+            &mut self.0
         }
     }
 
@@ -542,14 +542,14 @@ mod lock_impl {
 
         #[inline]
         fn deref(&self) -> &T {
-            &*self.0
+            &self.0
         }
     }
 
     impl<'a, T: ?Sized> DerefMut for MutexGuard<'a, T> {
         #[inline]
         fn deref_mut(&mut self) -> &mut T {
-            &mut *self.0
+            &mut self.0
         }
     }
 

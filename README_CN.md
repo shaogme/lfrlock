@@ -22,9 +22,9 @@
 
 `lfrlock` 支持 `no_std` 环境。要在 `no_std` crate 中使用它：
 
-1.  禁用默认特性。
-2.  如果需要 Mutex 支持（`LfrLock` 用于写入），请启用 `spin` 特性。
-3.  确保 `alloc` 可用。
+1. 禁用默认特性。
+2. 如果需要 Mutex 支持（`LfrLock` 用于写入），请启用 `spin` 特性。
+3. 确保 `alloc` 可用。
 
 ```toml
 [dependencies]
@@ -32,6 +32,7 @@ lfrlock = { version = "0.3", default-features = false, features = ["spin"] }
 ```
 
 注意：`LfrLock` 依赖 Mutex 来串行化写入。
+
 - **`std`** (默认): 使用 `std::sync::Mutex`。
 - **`parking_lot`**: 使用 `parking_lot::Mutex` 以在高度竞争场景下获得更好的性能。
 - **`spin`**: 使用 `spin::Mutex`, 主要用于 `no_std` 环境。
@@ -180,7 +181,7 @@ fn main() {
 ### 基准测试摘要
 
 | 场景 | LfrLock (写优先/默认) | LfrLock (读优先) | ArcSwap | Mutex |
-|------|-----------------------|------------------|---------|-------|
+| ------ | ----------------------- | ------------------ | --------- | ------- |
 | **只读 (单线程)** | **4.50 ns** | **0.86 ns** | 8.76 ns | 8.30 ns |
 | **读密集 (并发)** (1:1000) | **176 µs** | 172 µs | 216 µs | 1.94 ms |
 | **读密集 (并发)** (1:100) | **183 µs** | 195 µs | 252 µs | 2.01 ms |
@@ -202,7 +203,7 @@ fn main() {
 
 本项目采用以下任一许可证授权：
 
- * Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
- * MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+- Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
 
 由你选择。

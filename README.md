@@ -22,9 +22,9 @@ A high-performance Lock-Free Read Lock implementation where reads never block an
 
 `lfrlock` supports `no_std` environments. To use it in a `no_std` crate:
 
-1.  Disable default features.
-2.  Enable the `spin` feature if you need Mutex support (which `LfrLock` uses for writes).
-3.  Ensure `alloc` is available.
+1. Disable default features.
+2. Enable the `spin` feature if you need Mutex support (which `LfrLock` uses for writes).
+3. Ensure `alloc` is available.
 
 ```toml
 [dependencies]
@@ -32,6 +32,7 @@ lfrlock = { version = "0.3", default-features = false, features = ["spin"] }
 ```
 
 Note: `LfrLock` relies on a Mutex for serializing writes.
+
 - **`std`** (default): Uses `std::sync::Mutex`.
 - **`parking_lot`**: Uses `parking_lot::Mutex` for potentially better performance in highly contended scenarios.
 - **`spin`**: Uses `spin::Mutex`, primarily for `no_std` environments.
@@ -180,7 +181,7 @@ Benchmark results comparing `LfrLock` (both strategies), `ArcSwap`, and `std::sy
 ### Benchmark Summary
 
 | Scenario | LfrLock (Write-Pref/Default) | LfrLock (Read-Pref) | ArcSwap | Mutex |
-|----------|------------------------------|---------------------|---------|-------|
+| ---------- | ------------------------------ | --------------------- | --------- | ------- |
 | **Read Only (Single Thread)** | **4.50 ns** | **0.86 ns** | 8.76 ns | 8.30 ns |
 | **Read Heavy (Concurrent)** (1:1000) | **176 µs** | 172 µs | 216 µs | 1.94 ms |
 | **Read Heavy (Concurrent)** (1:100) | **183 µs** | 195 µs | 252 µs | 2.01 ms |
@@ -202,8 +203,7 @@ Benchmark results comparing `LfrLock` (both strategies), `ArcSwap`, and `std::sy
 
 This project is licensed under either of
 
- * Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
- * MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+- Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
 
 at your option.
-

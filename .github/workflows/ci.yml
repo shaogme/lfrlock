@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: Clippy (${{ matrix.feature_set }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - feature_set: default
+            cargo_args: ""
+          - feature_set: spin
+            cargo_args: --no-default-features --features spin
+          - feature_set: parking_lot
+            cargo_args: --no-default-features --features parking_lot
+          - feature_set: std-with-parking_lot
+            cargo_args: --features parking_lot
+          - feature_set: all-features
+            cargo_args: --all-features
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --all-targets ${{ matrix.cargo_args }} -- -D warnings
+
+  # loom requires tests to run inside loom::model, so test runtime backend combinations here.
+  test:
+    name: Test (${{ matrix.feature_set }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - feature_set: default
+            cargo_args: ""
+          - feature_set: spin
+            cargo_args: --no-default-features --features spin
+          - feature_set: parking_lot
+            cargo_args: --no-default-features --features parking_lot
+          - feature_set: std-with-parking_lot
+            cargo_args: --features parking_lot
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked ${{ matrix.cargo_args }}

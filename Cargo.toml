@@ -1,18 +1,17 @@
 [package]
 name = "lfrlock"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 authors = ["Shao G. <shaogme@gmail.com>"]
 description = "A Lock-Free Read Lock where reads never block and writes are serialized using Mutex"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/shaogme/lfrlock"
-homepage = "https://github.com/shaogme/lfrlock"
 documentation = "https://docs.rs/lfrlock"
 keywords = ["concurrency", "lock-free", "reader-writer", "mutex"]
 categories = ["concurrency", "data-structures"]
 
 [dependencies]
-smr-swap = { version = "0.10.0", default-features = false }
+smr-swap = { version = "0.10.1", default-features = false }
 spin = { version = "0.10", optional = true }
 parking_lot = { version = "0.12", optional = true }
 
