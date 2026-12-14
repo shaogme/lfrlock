@@ -16,11 +16,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
 
-  clippy:
-    name: Clippy (${{ matrix.feature_set }})
+  native:
+    name: Native (${{ matrix.feature_set }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -42,24 +41,53 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --all-targets ${{ matrix.cargo_args }} -- -D warnings
+      - run: cargo test --locked ${{ matrix.cargo_args }}
+      - run: cargo doc --locked --no-deps ${{ matrix.cargo_args }}
+        env:
+          RUSTDOCFLAGS: -D warnings
 
-  # loom requires tests to run inside loom::model, so test runtime backend combinations here.
-  test:
-    name: Test (${{ matrix.feature_set }})
-    runs-on: ubuntu-latest
+  accelerated:
+    name: Required acceleration (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        include:
-          - feature_set: default
-            cargo_args: ""
-          - feature_set: spin
-            cargo_args: --no-default-features --features spin
-          - feature_set: parking_lot
-            cargo_args: --no-default-features --features parking_lot
-          - feature_set: std-with-parking_lot
-            cargo_args: --features parking_lot
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked ${{ matrix.cargo_args }}
+      - run: cargo test --locked --test backends -- --nocapture
+        env:
+          LFRLOCK_REQUIRE_ACCELERATED: "1"
+
+  no-std:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabi
+      - run: cargo check --locked --lib --target thumbv7em-none-eabi --no-default-features --features spin
+
+  loom:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg swmr_loom
+      RUSTDOCFLAGS: --cfg swmr_loom
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --all-targets --features loom -- -D warnings
+      - run: cargo test --locked --features loom --test loom -- --nocapture
+
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - run: cargo miri test --locked --lib --test portable

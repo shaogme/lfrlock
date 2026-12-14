@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/lfrlock/badge.svg)](https://docs.rs/lfrlock)
 [![License](https://img.shields.io/crates/l/lfrlock)](LICENSE-MIT)
 
-一个高性能的无锁读取锁实现，读取操作永不阻塞，写入操作通过 Mutex 进行串行化。
+基于 [smr-swap](https://docs.rs/smr-swap/0.11.0) 的快照锁。已注册的句柄无需获取写入互斥锁即可固定当前值，因此读者可以继续使用旧快照，同时写入者发布新值。固定快照时可能重试；读者注册、回收和用户回调都不是无等待操作。
 
 [中文文档](README_CN.md) | [English](README.md)
 
@@ -12,11 +12,11 @@
 
 ## 特性
 
-- **无锁读取**: 读取操作是无等待（wait-free）的且永不阻塞，确保低延迟。
-- **多样的 Mutex 后端**: 支持 `std::sync::Mutex` (默认), `parking_lot::Mutex`, 和 `spin::Mutex` (用于 `no_std`)。
-- **统一接口**: 通过单一的 `LfrLock<T>` 类型同时支持读写操作，类似于 `std::sync::Mutex`。
-- **使用简便**: 提供 `WriteGuard` 用于习惯的可变访问，在 drop 时自动提交更改。
-- **安全并发**: 基于 `smr-swap` 构建，确保安全的内存回收和并发访问。
+- **快照读取**：`read`、`map`、`filter` 和 `get` 不获取写入互斥锁。
+- **类型化屏障后端**：默认使用 `Portable`；`Accelerated` 会探测受支持的操作系统屏障。
+- **写入串行化**：写操作使用一个互斥锁，可通过 `std`、`parking_lot` 或 `spin` 特性选择。
+- **两种编辑方式**：`WriteGuard` 在 drop 时发布；`EditGuard` 仅在调用 `commit` 时发布。
+- **安全回收**：`smr-swap` 会在读者仍持有快照时保留相应的值。
 
 ## No-std 支持
 
@@ -24,20 +24,20 @@
 
 1. 禁用默认特性。
 2. 如果需要 Mutex 支持（`LfrLock` 用于写入），请启用 `spin` 特性。
-3. 确保 `alloc` 可用。
+3. 确保 `alloc` 可用，且目标支持指针宽度的原子操作。
 
 ```toml
 [dependencies]
-lfrlock = { version = "0.3", default-features = false, features = ["spin"] }
+lfrlock = { version = "0.4", default-features = false, features = ["spin"] }
 ```
 
-注意：`LfrLock` 依赖 Mutex 来串行化写入。
+互斥锁特性用于选择写入串行化方式。屏障后端是另一项独立选择：`Portable` 无需探测操作系统；`Accelerated` 取决于操作系统支持，且可能报告屏障故障。
 
 - **`std`** (默认): 使用 `std::sync::Mutex`。
 - **`parking_lot`**: 使用 `parking_lot::Mutex` 以在高度竞争场景下获得更好的性能。
 - **`spin`**: 使用 `spin::Mutex`, 主要用于 `no_std` 环境。
 
-如果同时启用了多个特性，优先级为：`parking_lot` > `std` > `spin`。
+如果同时启用了多个互斥锁特性，优先级为：`parking_lot` > `std` > `spin`。
 
 ## 快速开始
 
@@ -47,7 +47,7 @@ lfrlock = { version = "0.3", default-features = false, features = ["spin"] }
 
 ```toml
 [dependencies]
-lfrlock = "0.3"
+lfrlock = "0.4"
 ```
 
 ### 基本用法
@@ -67,7 +67,7 @@ fn main() {
 
     let lock_clone = lock.clone();
     let handle = thread::spawn(move || {
-        // 读取数据（永不阻塞）
+        // 固定快照，不获取写入互斥锁。
         let data = lock_clone.read();
         println!("Reader sees: {}", data.value);
     });
@@ -87,7 +87,7 @@ fn main() {
 
 ### 共享访问 (多线程)
 
-由于 `LfrLock` 不是 `Sync` 的（它包含线程本地读取者），因此无法通过 `Arc<LfrLock>` 共享。请从锁实例获取 `LfrLockFactory`（或直接创建一个），它是 `Sync` 和 `Clone` 的。
+`LfrLock` 不是 `Sync`，因为每个句柄都拥有本地读者槽。可使用 `LfrLockFactory` 为每个工作线程创建一个句柄；工厂可 `Clone`，且当 `T: Send + Sync` 时也实现 `Send + Sync`。对于 `T: Send + Sync`，`LfrLock` 可以在线程间移动，但不能被多个线程同时共享。克隆 `LfrLock` 同样会注册独立读者槽，但不会克隆存储值。
 
 ```rust
 use lfrlock::LfrLock;
@@ -125,79 +125,142 @@ fn main() {
 
 ## API 概览
 
-### `LfrLock<T>`
+`LfrLock<T, B = Portable>` 将本地读者句柄与共享写入访问组合在一起。`B` 是此锁的写入者及所有读者共同使用的具体 [`Backend`](https://docs.rs/swmr-barrier/0.2.2/swmr_barrier/trait.Backend.html) 类型。
 
-结合了读取者和写入者功能的主类型。
+### 创建锁并选择后端
 
-#### 创建
+- **`LfrLock::new(initial)`** 和 **`LfrLockFactory::new(initial)`** 使用 `Portable`。
+- **`with_backend(initial, backend)`** 使用指定后端创建上述任一类型。
+- **`try_new_accelerated(initial)`** 探测操作系统并创建加速锁或工厂。失败时会丢弃 `initial`；若需保留它以便回退，先调用 `Accelerated::try_init()`。
+- **`From<T>`** 和 **`Default`** 创建 Portable `LfrLock`。
+- 对锁调用 **`clone()`** 会共享写入者并注册另一个读者。克隆工厂只会克隆工厂；调用 `create()` 才会注册读者。
 
-- **`new(initial: T)`**: 创建一个带有初始值的新锁（默认**写优先**策略）。
-- **`new_read_preferred(initial: T)`**: 使用**读优先**策略创建新锁，获得极致读取性能。
-- **`From<T>`**: 支持 `LfrLock::from(value)` 或 `value.into()`（写优先）。
-- **`Default`**: 当 `T: Default` 时，支持 `LfrLock::default()`（写优先）。
+`Accelerated::try_init()` 可能在启动时失败。锁的操作系统后端在整个生命周期内固定，之后的写入侧屏障也可能失败。在 Linux 上，默认初始化在私有屏障不可用时可能尝试全系统屏障。若要禁止此回退，直接依赖 `swmr-barrier = "0.2.2"`，并使用 `Accelerated::try_init_with(swmr_barrier::InitPolicy::ProcessOnly)` 初始化。
 
-#### 读取操作
+`Backend` 是封闭 trait：当前支持 `Portable` 和 `Accelerated` 两种选择。
 
-- **`read() -> ReadGuard<T>`**: 获取无锁读取守卫。永不阻塞。
-- **`get() -> T`**: 克隆并返回当前值。需要 `T: Clone`。
-- **`map<F, U>(f: F) -> U`**: 对当前值应用闭包并返回转换结果。
-- **`filter<F>(f: F) -> Option<ReadGuard<T>>`**: 条件读取，闭包返回 `true` 时返回 `Some(guard)`。
-- **`factory() -> LfrLockFactory<T>`**: 创建一个在线程间共享锁的工厂。
+```rust
+use lfrlock::{Accelerated, Backend, LfrLockFactory, Portable};
 
-#### 写入操作
+struct Config(String);
 
-- **`store(new_value: T)`**: 直接替换当前值。
-- **`swap(new_value: T) -> T`**: 原子交换并返回旧值。需要 `T: Clone`。
-- **`update<F>(f: F)`**: 使用闭包 `FnOnce(&T) -> T` 更新数据。
-- **`update_and_fetch<F>(f: F) -> ReadGuard<T>`**: 更新并返回新值的守卫。
-- **`fetch_and_update<F>(f: F) -> ReadGuard<T>`**: 返回旧值的守卫并更新。
-- **`write() -> WriteGuard<T>`**: 获取写入锁并返回可变访问的守卫。需要 `T: Clone`。
-- **`try_write() -> Option<WriteGuard<T>>`**: 尝试获取写入锁。
+fn serve<B: Backend>(factory: LfrLockFactory<Config, B>) -> String {
+    let local = factory.create();
+    local.read().0.clone()
+}
 
-### `LfrLockFactory<T>`
+let initial = Config(String::from("ready"));
+let result = match Accelerated::try_init() {
+    Ok(backend) => serve(LfrLockFactory::with_backend(initial, backend)),
+    Err(reason) => {
+        eprintln!("改用 Portable：{reason}");
+        serve(LfrLockFactory::with_backend(initial, Portable))
+    }
+};
+assert_eq!(result, "ready");
+```
 
-用于创建 `LfrLock` 实例的工厂。`Sync` 且 `Clone`，适合跨线程共享。
+旧版 `const RP: bool` 类型参数现由 `B: Backend` 取代。迁移时将 `false` 改为 `Portable`，将 `true`（包括 `new_read_preferred`）改为显式尝试初始化 `Accelerated`。这些后端选择的是一对**配对屏障**，不设置写入公平性，也不承诺读写调度策略。
 
-- **`new(initial: T)`**: 创建一个带有初始值的新工厂。
-- **`create() -> LfrLock<T>`**: 为当前线程创建一个新的 `LfrLock` 句柄。
+### 读取操作
 
-### `WriteGuard<T>`
+- **`read() -> ReadGuard<T, B>`**：无需获取写入互斥锁即可固定快照。嵌套读取可能看到较新的对象，而外层守卫仍固定在旧对象上。
+- **`map(f)`** 和 **`filter(f)`**：投影固定的快照，或仅在谓词匹配时返回守卫。
+- **`get() -> T`**：克隆当前快照；需要 `T: Clone`。
+- **`ReadGuard::version()`**：报告保护版本，不是应用的修订号。嵌套读取指向较新值时，其保护下界仍可能与外层 pin 相同。
 
-提供对数据的可变访问。
+两种后端都支持这些读取方法。`ReadGuard` 仅能留在创建它的线程中；结束访问快照后应释放它。
 
-- **自动提交**: 当守卫被 drop 时，修改后的数据会被原子地换入。
-- **Deref/DerefMut**: 透明地访问底层数据。
+### 写入与更新操作
+
+- 两种后端均提供 **`try_store`**、**`try_update`**、**`try_swap`**、**`try_update_and_fetch`**、**`try_fetch_and_update`** 和 **`try_collect`**。带 `try_` 前缀的写操作可能报告屏障或回收故障；它们仍会等待写入互斥锁。
+- `swap` 和 `try_swap` 需要 `T: Clone`，并返回旧值的克隆。更新闭包类型为 `FnOnce(&T) -> T`，在写入互斥锁内执行一次；若闭包 panic，则不会发布。
+- `try_update_and_fetch` 返回指向本次确切发布值的守卫。`try_fetch_and_update` 返回指向传入闭包的确切输入快照的守卫。固定快照与发布在同一写入互斥锁内完成，但返回的守卫不持有该互斥锁。
+- Portable 还提供不会返回错误的 **`store`**、**`swap`**、**`update`**、**`update_and_fetch`**、**`fetch_and_update`** 和 **`collect`**。
+- **`try_write()`** 和 **`try_edit()`** 不同：它们尝试获取写入互斥锁，若锁正忙则返回 `None`。普通的 `write()` 和 `edit()` 会等待互斥锁。
+
+### 编辑守卫
+
+- **`WriteGuard<T>`** 仅适用于 Portable，且需要 `T: Clone`。它在写入互斥锁内克隆当前值，并在 drop 时发布草稿，即使草稿未修改或线程正在展开 panic 也会发布。
+- **`EditGuard<T, B>`** 适用于两种后端，且需要 `T: Clone`。它在编辑副本期间持有写入互斥锁。只有 `commit()` 才会发布；调用 `discard()` 或直接 drop 会释放草稿而不发布。即使 `commit()` 返回错误，草稿也已经发布。
+- 两种守卫都是 `!Send + !Sync`。不要跨 `.await` 持有守卫，不要持有守卫时重入写入，也不要从在写入互斥锁持有期间运行的回调或析构函数中重入。
+
+### 发布后的错误
+
+`try_` 写操作返回错误时，新值可能已经发布，只是自动回收失败。切勿重放写入或闭包。`CommittedError<R>::into_parts()` 可取回 `BarrierError` 和原始结果（克隆值或读守卫）；`error()` 可在不消费结果的情况下查看屏障错误。先释放返回的守卫，再用 `try_collect()` 重试回收。
+
+| 操作 | 错误结果 | 出错时状态 |
+| --- | --- | --- |
+| `try_store`、`try_update`、`EditGuard::commit` | `BarrierError` | 已发布；自动回收失败。 |
+| `try_swap` | `CommittedError<T>` | 已发布；错误对象持有旧值的克隆。 |
+| `try_update_and_fetch` | `CommittedError<ReadGuard<…>>` | 已发布；错误对象持有指向新值的守卫。 |
+| `try_fetch_and_update` | `CommittedError<ReadGuard<…>>` | 已发布；错误对象持有指向旧值的守卫。 |
+| `try_collect` | `BarrierError` | 未发布；可以安全重试。 |
+
+```rust
+use lfrlock::{Backend, LfrLock};
+
+fn increment<B: Backend>(lock: &LfrLock<u64, B>) -> u64 {
+    match lock.try_update_and_fetch(|value| value + 1) {
+        Ok(new) => *new,
+        Err(committed) => {
+            let (error, new) = committed.into_parts();
+            let value = *new;
+            drop(new);
+            eprintln!("已发布 {value}，但回收失败：{error}");
+            if let Err(retry) = lock.try_collect() {
+                eprintln!("回收仍失败：{retry}");
+            }
+            value
+        }
+    }
+}
+
+assert_eq!(increment(&LfrLock::new(4_u64)), 5);
+```
 
 ## 实现细节
 
-`LfrLock` 内部使用 `smr-swap` 来管理状态。它将 `Swapper` 包裹在 `Mutex` 中以串行化写入，而 `SwapReader` 允许并发、无锁的读取。这种设计非常适合读多写少的场景，确保写入安全且原子化。
+`LfrLock` 使用 `smr-swap` 管理版本化快照并安全回收。互斥锁用于串行化写入；每个已注册读者都能在不获取该互斥锁的情况下固定快照。后端提供回收协议中配对的读侧和写侧屏障。
 
 ## 性能特性
 
-自 v0.2.5 起，`LfrLock` 默认使用**写优先 (Write-Preferred)** 策略。**读优先 (Read-Preferred)** 策略自 v0.3 起通过常量泛型参数 (`RP`) 开启，可通过 `LfrLock::new_read_preferred()` 使用。
+以下是 2026-12-14 在本机运行的 v0.4.0 基准结果，替换了原有 v0.3.1 数据；它们不是跨版本对比。
 
-在 Intel(R) Core(TM) i9-13900KS CPU @ 3.20GHz 上对比 `LfrLock` (两种策略)、`ArcSwap` 和 `std::sync::Mutex` 的基准测试结果。
+环境：AMD Ryzen 9 7950X，16 核 / 32 线程，x86_64 Linux 7.3.8-xanmod1，Rust 1.100.1。进程可使用 CPU 0–31；CPU 频率提升已关闭。`Accelerated::try_init()` 选择了 `LinuxPrivateExpedited`。
+
+命令：`cargo bench --locked --bench lock_benchmark -- --sample-size 10 --warm-up-time 0.5 --measurement-time 1`。数值为 Criterion 时间估计。单次操作行的单位是 ns/op；并发测试行是一次完整迭代的耗时，包含锁初始化、线程创建和 join。读密集标签使用 4 个读线程、每个读线程 10,000 次读取，以及一个写线程；`1:N` 时写线程执行 `10,000 / N` 次写入。写密集测试使用 4 个写线程，每个工作线程执行 1,000 次操作。后端探测只执行一次，且不计入测量。采样时间较短，调度也会影响并发结果，因此这些数据仅供参考。
 
 ### 基准测试摘要
 
-| 场景 | LfrLock (写优先/默认) | LfrLock (读优先) | ArcSwap | Mutex |
-| ------ | ----------------------- | ------------------ | --------- | ------- |
-| **只读 (单线程)** | **4.50 ns** | **0.86 ns** | 8.76 ns | 8.30 ns |
-| **读密集 (并发)** (1:1000) | **176 µs** | 172 µs | 216 µs | 1.94 ms |
-| **读密集 (并发)** (1:100) | **183 µs** | 195 µs | 252 µs | 2.01 ms |
-| **读密集 (并发)** (1:10) | **264 µs** | 280 µs | 583 µs | 2.24 ms |
-| **写密集 (并发)** (16R:4W) | **1.25 ms** | 3.22 ms | 3.08 ms | 1.30 ms |
-| **写密集 (并发)** (8R:4W) | 1.13 ms | 3.13 ms | 2.96 ms | **0.95 ms** |
-| **写密集 (并发)** (4R:4W) | 1.12 ms | 3.13 ms | 2.86 ms | **0.79 ms** |
-| **创建 (new)** | 236 ns | 396 ns | 860 ns | **0.18 ns** |
-| **克隆 (clone)** | 84 ns | 92 ns | **8.65 ns** | **8.64 ns** |
+| 场景 | LfrLock (Portable) | LfrLock (Accelerated) | ArcSwap | Mutex |
+| ---------- | ----------------: | --------------------: | ------: | ----: |
+| **只读 (单线程)** | 2.06 ns | **1.57 ns** | 2.91 ns | 2.82 ns |
+| **读密集 (并发)** (1:1000) | 83.18 µs | **82.63 µs** | 108.44 µs | 1.14 ms |
+| **读密集 (并发)** (1:100) | **91.03 µs** | 117.55 µs | 138.06 µs | 1.08 ms |
+| **读密集 (并发)** (1:10) | **155.44 µs** | 303.73 µs | 401.84 µs | 1.43 ms |
+| **写密集 (并发)** (16R:4W) | 760.92 µs | 2.33 ms | 2.87 ms | **440.92 µs** |
+| **写密集 (并发)** (8R:4W) | 668.83 µs | 2.03 ms | 3.36 ms | **247.10 µs** |
+| **写密集 (并发)** (4R:4W) | 594.58 µs | 1.99 ms | 3.58 ms | **163.62 µs** |
+| **创建 (`new`)** | 78.67 ns | 80.40 ns | 484.46 ns | **5.83 ns** |
+| **句柄克隆** | 35.86 ns | 46.99 ns | **2.47 ns** | 2.50 ns |
+
+上表的读取和写入使用默认的 Portable 后端。以下后端微基准使用 `u64`，单独测量已注册读取、工厂注册、store 和 edit/commit：
+
+| 操作 | Portable | Accelerated (`LinuxPrivateExpedited`) |
+| --- | ---: | ---: |
+| 已注册读取 | 1.44 ns | **1.20 ns** |
+| 创建工厂句柄 | **20.03 ns** | 60.00 ns |
+| Store | **10.20 ns** | 147.99 ns |
+| 编辑并提交 | **10.67 ns** | 181.93 ns |
 
 ### 分析
 
-- **默认写优先策略**: 在提供极快读取 (4.5ns) 的同时，显著提升了写入性能。在混合负载和写密集场景下，写入性能比读优先策略提升约 2.5-3 倍，甚至在部分高并发场景下优于 `Mutex`。
-- **读优先策略**: 依然提供极致的读取性能 (0.86ns)，适合几乎不更新的配置列表等场景。
-- **对比 ArcSwap**: 无论哪种策略，`LfrLock` 在高并发读取场景下都表现出更稳定的性能。在写优先模式下，写入性能也大幅超越 `ArcSwap`。
-- **对比 Mutex**: 在读多写少场景下，`LfrLock` 拥有压倒性的优势。在写密集场景下，写优先策略的 `LfrLock` 已经能与 `Mutex` 互有胜负。
+- Accelerated 的单线程读取点估值最低。1:1000 并发读密集结果与 Portable 几乎持平；在 1:100 和 1:10 下，Portable 更快。两个后端在三组读密集测试中都快于 ArcSwap 和 Mutex。
+- Mutex 在每组写密集测试中都最快。其次是 Portable；Accelerated 每批耗时为 1.99–2.33 ms，体现重复发布与回收时写侧操作系统屏障的成本。
+- 后端微基准中，Accelerated 已注册读取为 1.20 ns，Portable 为 1.44 ns。工厂创建分别为 60.00 ns 和 20.03 ns；store 与 edit/commit 则慢约 15–17 倍。每个工作线程注册一次读者即可；只有读取收益足以抵消额外注册和写入成本时才选用 Accelerated。
+- LfrLock 克隆会注册新的本地读者；ArcSwap 和 Mutex 克隆的是 `Arc`，因此这些克隆行测量的工作不同。锁创建测试不包含后端探测。
+- 粗体标记每行点估值最低的数据。基准通过 `black_box` 确保读取结果及构造、克隆的句柄不会被优化器消除。本次短时本机数据仅用于观察趋势，不是性能保证；应在目标机器和实际负载下重复测量，再选择后端。
 
 ## 许可证
 
