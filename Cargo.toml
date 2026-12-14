@@ -1,9 +1,9 @@
 [package]
 name = "lfrlock"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 authors = ["Shao G. <shaogme@gmail.com>"]
-description = "A Lock-Free Read Lock where reads never block and writes are serialized using Mutex"
+description = "Read snapshots without the writer mutex, with serialized updates and typed barrier backends"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/shaogme/lfrlock"
 documentation = "https://docs.rs/lfrlock"
@@ -11,7 +11,8 @@ keywords = ["concurrency", "lock-free", "reader-writer", "mutex"]
 categories = ["concurrency", "data-structures"]
 
 [dependencies]
-smr-swap = { version = "0.10.1", default-features = false }
+# Enable via a mutex feature so an unsupported build fails here, not in swmr-cell.
+smr-swap = { version = "0.11.0", default-features = false, optional = true }
 spin = { version = "0.10", optional = true }
 parking_lot = { version = "0.12", optional = true }
 
@@ -21,11 +22,17 @@ criterion = { version = "0.8", features = ["html_reports"] }
 
 [features]
 default = ["std"]
-std = ["smr-swap/std"]
-spin = ["smr-swap/spin", "dep:spin"]
-parking_lot = ["smr-swap/std", "dep:parking_lot"]
-loom = ["smr-swap/loom"]
+std = ["dep:smr-swap", "smr-swap/std"]
+spin = ["dep:smr-swap", "smr-swap/spin", "dep:spin"]
+parking_lot = ["std", "dep:parking_lot"]
+loom = ["std", "dep:loom", "smr-swap/loom"]
 
 [[bench]]
 name = "lock_benchmark"
 harness = false
+
+[target.'cfg(swmr_loom)'.dependencies]
+loom = { version = "0.7", optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(swmr_loom)"] }

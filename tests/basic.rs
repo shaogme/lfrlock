@@ -1,3 +1,5 @@
+#![cfg(not(swmr_loom))]
+
 use lfrlock::LfrLock;
 
 #[derive(Debug, Clone, PartialEq)]
